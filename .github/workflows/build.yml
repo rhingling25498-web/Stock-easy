@@ -8,10 +8,7 @@ on:
       - main
     paths:
       - '**.zip'
-      - '.github/workflows/build.yml'
-
-permissions:
-  contents: read
+      - '.github/workflows/**'
 
 jobs:
   build:
@@ -27,105 +24,91 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Find and Extract Android Project ZIP
+      - name: Find and Extract Android ZIP
         shell: bash
         run: |
           set -e
 
-          ZIP=$(find "$GITHUB_WORKSPACE" -type f -iname "*.zip" \
-            ! -path "*/.git/*" | head -n 1)
+          ZIP_FILE=$(find "$GITHUB_WORKSPACE" \
+            -type f -name "*.zip" \
+            -not -path "*/.git/*" | head -n 1)
 
-          if [ -z "$ZIP" ]; then
-            echo "ERROR: Android Project ZIP not found!"
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Android project ZIP not found!"
             exit 1
           fi
 
-          echo "Found ZIP: $ZIP"
+          echo "ZIP found: $ZIP_FILE"
 
           mkdir -p "$RUNNER_TEMP/project"
-          unzip -q "$ZIP" -d "$RUNNER_TEMP/project"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/project"
 
-          echo "Extracted project files:"
-          find "$RUNNER_TEMP/project" -maxdepth 4 -type f | head -100
+          echo "ZIP extracted successfully"
 
-      - name: Find Android Project Root
+      - name: Locate Android Project
         shell: bash
         run: |
           set -e
 
-          ROOT="$RUNNER_TEMP/project"
+          PROJECT_DIR=$(find "$RUNNER_TEMP/project" \
+            -type f \( -name "settings.gradle" \
+            -o -name "settings.gradle.kts" \) \
+            -print -quit)
 
-          SETTINGS=$(find "$ROOT" -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            | head -n 1)
-
-          if [ -n "$SETTINGS" ]; then
-            ROOT=$(dirname "$SETTINGS")
+          if [ -n "$PROJECT_DIR" ]; then
+            PROJECT_DIR=$(dirname "$PROJECT_DIR")
           else
-            BUILD=$(find "$ROOT" -type f \
-              \( -name build.gradle -o -name build.gradle.kts \) \
-              | head -n 1)
+            PROJECT_DIR=$(find "$RUNNER_TEMP/project" \
+              -type f \( -name "build.gradle" \
+              -o -name "build.gradle.kts" \) \
+              -print -quit)
 
-            if [ -z "$BUILD" ]; then
-              echo "ERROR: Gradle Android Project not found in ZIP!"
+            if [ -z "$PROJECT_DIR" ]; then
+              echo "ERROR: Android Gradle project not found!"
               exit 1
             fi
 
-            ROOT=$(dirname "$BUILD")
+            PROJECT_DIR=$(dirname "$PROJECT_DIR")
           fi
 
-          echo "Project Root: $ROOT"
-          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "Android project: $PROJECT_DIR"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Setup Gradle Wrapper if Missing
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
         shell: bash
         run: |
           set -e
-          cd "$PROJECT_ROOT"
+          cd "$PROJECT_DIR"
 
-          if [ ! -f "gradlew" ]; then
-            echo "Gradle Wrapper missing. Downloading Gradle 8.7..."
+          gradle --version
 
-            cd "$RUNNER_TEMP"
-            wget -q https://services.gradle.org/distributions/gradle-8.7-bin.zip
-            unzip -q gradle-8.7-bin.zip
-
-            cd "$PROJECT_ROOT"
-            "$RUNNER_TEMP/gradle-8.7/bin/gradle" wrapper \
-              --gradle-version 8.7
-          fi
-
-          chmod +x gradlew
-
-      - name: Build Android APK
-        shell: bash
-        run: |
-          set -e
-          cd "$PROJECT_ROOT"
-          ./gradlew assembleDebug --stacktrace
+          gradle assembleDebug --stacktrace
 
       - name: Find APK
         shell: bash
         run: |
           set -e
 
-          APK=$(find "$PROJECT_ROOT" -type f \
-            -path "*/build/outputs/apk/*/*.apk" \
-            | head -n 1)
+          APK=$(find "$PROJECT_DIR" \
+            -type f -name "*.apk" \
+            -path "*/build/outputs/apk/*" \
+            -print -quit)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: Build finished but APK not found!"
+            echo "ERROR: APK not generated!"
             exit 1
           fi
 
-          mkdir -p "$GITHUB_WORKSPACE/output"
-          cp "$APK" "$GITHUB_WORKSPACE/output/StockEasy.apk"
-
-          echo "APK ready: output/StockEasy.apk"
+          mkdir -p "$GITHUB_WORKSPACE/apk-output"
+          cp "$APK" "$GITHUB_WORKSPACE/apk-output/StockEasy.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: StockEasy-Android-APK
-          path: output/StockEasy.apk
-          if-no-files-found: error
+          path: apk-output/StockEasy.apk
