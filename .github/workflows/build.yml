@@ -24,7 +24,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Find and Extract Android ZIP
+      - name: Find and Extract ZIP
         shell: bash
         run: |
           set -e
@@ -34,44 +34,39 @@ jobs:
             -not -path "*/.git/*" | head -n 1)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: Android project ZIP not found!"
+            echo "ERROR: ZIP not found"
             exit 1
           fi
 
-          echo "ZIP found: $ZIP_FILE"
-
           mkdir -p "$RUNNER_TEMP/project"
           unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/project"
-
-          echo "ZIP extracted successfully"
 
       - name: Locate Android Project
         shell: bash
         run: |
           set -e
 
-          PROJECT_DIR=$(find "$RUNNER_TEMP/project" \
+          FILE=$(find "$RUNNER_TEMP/project" \
             -type f \( -name "settings.gradle" \
             -o -name "settings.gradle.kts" \) \
             -print -quit)
 
-          if [ -n "$PROJECT_DIR" ]; then
-            PROJECT_DIR=$(dirname "$PROJECT_DIR")
+          if [ -n "$FILE" ]; then
+            PROJECT_DIR=$(dirname "$FILE")
           else
-            PROJECT_DIR=$(find "$RUNNER_TEMP/project" \
+            FILE=$(find "$RUNNER_TEMP/project" \
               -type f \( -name "build.gradle" \
               -o -name "build.gradle.kts" \) \
               -print -quit)
 
-            if [ -z "$PROJECT_DIR" ]; then
-              echo "ERROR: Android Gradle project not found!"
+            if [ -z "$FILE" ]; then
+              echo "ERROR: Gradle project not found"
               exit 1
             fi
 
-            PROJECT_DIR=$(dirname "$PROJECT_DIR")
+            PROJECT_DIR=$(dirname "$FILE")
           fi
 
-          echo "Android project: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Setup Gradle 8.9
@@ -79,14 +74,52 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build APK
+      - name: Fix Java and Kotlin JVM Target
         shell: bash
         run: |
           set -e
           cd "$PROJECT_DIR"
 
-          gradle --version
+          APP_FILE=$(find app -maxdepth 1 \
+            -type f -name "build.gradle.kts" \
+            -print -quit)
 
+          if [ -z "$APP_FILE" ]; then
+            APP_FILE=$(find app -maxdepth 1 \
+              -type f -name "build.gradle" \
+              -print -quit)
+          fi
+
+          if [ -z "$APP_FILE" ]; then
+            echo "ERROR: app/build.gradle not found"
+            exit 1
+          fi
+
+          cat >> "$APP_FILE" <<'EOF'
+
+          android {
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+
+          tasks.withType(
+              org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+          ).configureEach {
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+
+          echo "Java and Kotlin JVM Target set to 17"
+
+      - name: Build APK
+        shell: bash
+        run: |
+          set -e
+          cd "$PROJECT_DIR"
           gradle assembleDebug --stacktrace
 
       - name: Find APK
@@ -100,14 +133,14 @@ jobs:
             -print -quit)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK not generated!"
+            echo "ERROR: APK not generated"
             exit 1
           fi
 
           mkdir -p "$GITHUB_WORKSPACE/apk-output"
           cp "$APK" "$GITHUB_WORKSPACE/apk-output/StockEasy.apk"
 
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: StockEasy-Android-APK
